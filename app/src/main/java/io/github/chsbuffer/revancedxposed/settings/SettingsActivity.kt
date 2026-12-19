@@ -100,6 +100,11 @@ class SettingsActivity : Activity() {
                     R.string.setting_ads_title,
                     R.string.setting_ads_summary,
                 ),
+                Toggle(
+                    ModuleSettings.HIDE_ANNOYING_WINDOWS,
+                    R.string.setting_annoying_title,
+                    R.string.setting_annoying_summary,
+                ),
             ),
         ),
         Section(

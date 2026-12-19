@@ -22,7 +22,7 @@ android {
 
     defaultConfig {
         applicationId = fixedPackageName
-        versionCode = 42
+        versionCode = 43
         versionName = gitCommitDateProvider.get().trim()
         buildConfigField("String", "COMMIT_HASH", "\"${gitCommitHashProvider.get().trim()}\"")
     }

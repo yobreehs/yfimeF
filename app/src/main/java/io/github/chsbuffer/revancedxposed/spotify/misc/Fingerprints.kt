@@ -7,7 +7,9 @@ import io.github.chsbuffer.revancedxposed.SkipTest
 import io.github.chsbuffer.revancedxposed.findClassDirect
 import io.github.chsbuffer.revancedxposed.findFieldDirect
 import io.github.chsbuffer.revancedxposed.findMethodDirect
+import io.github.chsbuffer.revancedxposed.findMethodListDirect
 import io.github.chsbuffer.revancedxposed.fingerprint
+import io.github.chsbuffer.revancedxposed.parameters
 import io.github.chsbuffer.revancedxposed.strings
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
@@ -15,26 +17,66 @@ import org.luckypray.dexkit.query.enums.UsingType
 import org.luckypray.dexkit.result.FieldData
 import java.lang.reflect.Modifier
 
+/**
+ * Up to 9.2.0 the product state attributes were exposed as a generated protobuf map getter
+ * returning `Map<String, AccountAttribute>` (`value_` field on each attribute). 9.2.10 removes
+ * the generated getters and instead converts them in `p.ary0.g()` to `Map<String, String>`.
+ */
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val productStateProtoFingerprint = fingerprint {
     returns("Ljava/util/Map;")
     classMatcher { descriptor = "Lcom/spotify/remoteconfig/internal/ProductStateProto;" }
 }
 
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val attributesMapField =
     findFieldDirect { productStateProtoFingerprint().usingFields.single().field }
 
 /**
+ * 9.2.10 replaced the product state map getter with an R8-merged converter that turns the raw
+ * protobuf map (`ProductStateProto.a`, a `LinkedHashMap<String, AccountAttribute>`) into the
+ * `Map<String, String>` consumed by the player/settings. `p.ary0.g()` is the only reader of
+ * `AccountAttribute.b` and uses the `"ValueNotSet"` string, so the fingerprint is tied to that
+ * conversion instead of obfuscated class names.
+ */
+@get:RequireAppVersion(minVersion = "9.2.10.0")
+val productStateStringAttributesFingerprint = findMethodDirect {
+    findMethod {
+        matcher {
+            strings("ValueNotSet")
+            paramTypes(emptyList())
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass("com.spotify.remoteconfig.internal.ProductStateProto", StringMatchType.Equals)
+                name = "a"
+            }
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass("com.spotify.remoteconfig.internal.AccountAttribute", StringMatchType.Equals)
+                name = "b"
+            }
+        }
+    }.single()
+}
+
+/**
  * The login screen's dialog host. In 9.2.0 this is `p.a61`; the method referencing the
  * `legacy_error_dialog_login_abroad_restriction` resource is its `a(trp1)` render method.
- * The resource id is the stable anchor, the class name is not.
+ * The resource id is the stable anchor, the class name is not. 9.2.10 moved the resource to
+ * `0x7f121685` (and the host to `p.w51`), so try both ids in order.
  */
 @get:RequireAppVersion(minVersion = "9.2.0.0")
 val loginAbroadDialogFingerprint = findMethodDirect {
-    findMethod {
-        matcher {
-            usingNumbers(0x7f1315ec)
-        }
-    }.single()
+    val ids = listOf(0x7f1315ec, 0x7f121685)
+    ids.firstNotNullOfOrNull { id ->
+        runCatching {
+            findMethod {
+                matcher {
+                    usingNumbers(id)
+                }
+            }.single()
+        }.getOrNull()
+    } ?: error("Login abroad dialog host not found using any known resource id")
 }
 
 /**
@@ -54,6 +96,29 @@ val loginAbroadDialogShowFingerprint = findMethodDirect {
     }.single()
 }
 
+@get:RequireAppVersion(minVersion = "9.2.0.0")
+val premiumOfferNavigationFingerprint = findMethodListDirect {
+    findClass {
+        matcher {
+            usingStrings("is_internal_navigation")
+        }
+    }.flatMap { host ->
+        host.findMethod {
+            matcher {
+                name("a")
+                paramCount(3)
+            }
+        }
+    }.filter { method ->
+        val types = method.paramTypeNames
+        types.size == 3 &&
+                types[0].endsWith("String") &&
+                types[2].endsWith("Bundle") &&
+                types[1] != types[0]
+    }
+}
+
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val buildQueryParametersFingerprint = findMethodDirect {
     findMethod {
         matcher {
@@ -144,8 +209,10 @@ fun structureGetSectionsFingerprint(className: String) = fingerprint {
     }
 }
 
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val homeStructureGetSectionsFingerprint =
     structureGetSectionsFingerprint("casita.v1.resolved.HomeStructure")
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val browseStructureGetSectionsFingerprint =
     structureGetSectionsFingerprint("browsita.v1.resolved.BrowseStructure")
 
@@ -157,6 +224,7 @@ val browseStructureGetSectionsFingerprint =
  * Unlike Home/Browse, `NpvScrollStructure` also has an `addSection(Section)` method that reads
  * the backing `sections_` field, so the getter is pinned by its return type.
  */
+@get:RequireAppVersion(maxVersion = "9.2.0.9999")
 val npvScrollStructureGetSectionsFingerprint = findMethodDirect {
     findMethod {
         matcher {
@@ -168,6 +236,67 @@ val npvScrollStructureGetSectionsFingerprint = findMethodDirect {
             paramTypes(emptyList())
         }
     }.first { it.returnTypeName != "void" }
+}
+
+/**
+ * 9.2.10 R8-inlined protobuf getters and renamed the structure fields:
+ * `HomeStructure.a`, `BrowseStructure.a`, `NpvScrollStructure.a` are the `sections_` lists.
+ *
+ * Rather than hooking the removed structure getter, these fingerprints locate the consumers
+ * that turn the structures into UI models:
+ * - Home: `p.onl.x(Section)` maps a section to a feature and returns null when it rejects it
+ *   (also the path used by `p.mzu.B`, `p.w2s.o` and `p.wt90.invoke`).
+ * - Browse: `p.ad81.a(ResolvedBrowse, HashSet, String, int)` builds the Browse mobius model.
+ * - NPV: `p.j7j0.apply(Object)` maps the scroll response (wrapping `NpvScrollResponse.b`) and
+ *   reads `NpvScrollStructure.a`.
+ */
+@get:RequireAppVersion(minVersion = "9.2.10.0")
+val homeSectionMapperFingerprint = findMethodDirect {
+    findMethod {
+        matcher {
+            strings("Error mapping ", " section to HomeFeatureType")
+            parameters("Lcom/spotify/casita/v1/resolved/Section;")
+        }
+    }.single()
+}
+
+@get:RequireAppVersion(minVersion = "9.2.10.0")
+val browseSectionMapperFingerprint = findMethodDirect {
+    findMethod {
+        matcher {
+            parameters(
+                "Lcom/spotify/browsita/v1/resolved/ResolvedBrowse;",
+                "Ljava/util/HashSet;",
+                "Ljava/lang/String;",
+                "I"
+            )
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass("com.spotify.browsita.v1.resolved.BrowseStructure", StringMatchType.Equals)
+                name = "a"
+            }
+        }
+    }.single()
+}
+
+@get:RequireAppVersion(minVersion = "9.2.10.0")
+val npvScrollSectionMapperFingerprint = findMethodDirect {
+    findMethod {
+        matcher {
+            name("apply")
+            parameters("Ljava/lang/Object;")
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass("com.spotify.scrollsita.v1.NpvScrollStructure", StringMatchType.Equals)
+                name = "a"
+            }
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass("com.spotify.scrollsita.v1.NpvScrollResponse", StringMatchType.Equals)
+                name = "b"
+            }
+        }
+    }.single()
 }
 
 val pendragonJsonFetchMessageRequestFingerprint = findMethodDirect {
@@ -304,7 +433,7 @@ private const val SETTINGS_STATE_PROTO_CLASS =
  * Hooking the getter is safer than writing the field from a constructor: the protobuf parser sets
  * fields directly after construction, so a constructor hook would be overwritten during parsing.
  */
-@get:RequireAppVersion(minVersion = "9.1.94.0")
+@get:RequireAppVersion(minVersion = "9.1.94.0", maxVersion = "9.2.0.9999")
 val showUnavailableTracksProtoGetter = findMethodDirect {
     findMethod {
         matcher {
@@ -318,4 +447,26 @@ val showUnavailableTracksProtoGetter = findMethodDirect {
     }.single {
         it.returnTypeName == "boolean" || it.returnTypeName == "java.lang.Boolean"
     }
+}
+
+/**
+ * 9.2.10 R8 removes the generated protobuf getters for `SettingsState` as well. The boolean
+ * setting `show_unavailable_tracks` is still field number 17, renamed to `L0`. It is read by one
+ * merged lambda (`p.dpo.invoke`): the lambda's receiver has a case discriminator `a: byte`, and
+ * case 28 returns `SettingsState.L0`. The fingerprint anchors on the field access + lambda
+ * signature; the hook only rewrites case 28's result to true.
+ */
+@get:RequireAppVersion(minVersion = "9.2.10.0")
+val showUnavailableTracksLambdaFingerprint = findMethodDirect {
+    findMethod {
+        matcher {
+            name("invoke")
+            parameters("Ljava/lang/Object;")
+            addUsingField {
+                usingType = UsingType.Read
+                declaredClass(SETTINGS_STATE_PROTO_CLASS, StringMatchType.Equals)
+                name = "L0"
+            }
+        }
+    }.single()
 }

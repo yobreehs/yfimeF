@@ -10,7 +10,10 @@
     <string name="setting_premium_summary">On-demand playback, seeking and unlimited skips.</string>
 
     <string name="setting_ads_title">Block ads</string>
-    <string name="setting_ads_summary">Ad sections in Home, Search and Now Playing. Also hides the “listening abroad” dialog.</string>
+    <string name="setting_ads_summary">Ad sections in Home, Search and Now Playing.</string>
+
+    <string name="setting_annoying_title">Hide annoying windows</string>
+    <string name="setting_annoying_summary">Hides the “listening abroad” dialog and Spotify’s premium trial and upsell pop-ups.</string>
 
     <string name="setting_unavailable_title">Show unavailable tracks</string>
     <string name="setting_unavailable_summary">Keeps unplayable tracks in lists, greyed out.</string>
@@ -19,7 +22,7 @@
     <string name="setting_links_summary">Removes tracking parameters from shared links.</string>
 
     <string name="setting_force_show_region_title">Force show region dialog</string>
-    <string name="setting_force_show_region_summary">Keeps the “listening abroad” dialog visible even while Block ads hides it. Experimental.</string>
+    <string name="setting_force_show_region_summary">Keeps the “listening abroad” dialog visible while Hide annoying windows is on. Experimental.</string>
 
     <string name="setting_region_proxy_title">Region proxy</string>
     <string name="setting_region_proxy_summary">Route all Spotify traffic, including playback, through the selected country. Experimental, needs a restart.</string>

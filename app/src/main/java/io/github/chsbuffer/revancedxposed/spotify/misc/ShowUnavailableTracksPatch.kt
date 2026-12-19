@@ -22,6 +22,35 @@ import io.github.chsbuffer.revancedxposed.spotify.SpotifyHook
  *   constructor hook would be overwritten — the getter is hooked instead and always returns `true`.
  */
 fun SpotifyHook.ShowUnavailableTracks() {
+    if (isAppVersionAtLeast("9.2.10.0")) {
+        runCatching {
+            val invoke = ::showUnavailableTracksLambdaFingerprint.method
+            XposedBridge.hookMethod(invoke, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val receiver = param.thisObject ?: return@runCatching
+                        // p.dpo is an R8-merged lambda; its byte field `a` selects the case, and
+                        // case 28 reads SettingsState.L0 (show_unavailable_tracks).
+                        val caseId = XposedHelpers.getByteField(receiver, "a").toInt()
+                        if (caseId == 28) {
+                            param.result = true
+                        }
+                    }.onFailure { err ->
+                        Logger.printException(
+                            { "ShowUnavailableTracks: lambda hook failed" }, err
+                        )
+                    }
+                }
+            })
+            Logger.printInfo {
+                "ShowUnavailableTracks: forced ${invoke.declaringClass.simpleName}.${invoke.name} case 28 = true"
+            }
+        }.onFailure { err ->
+            Logger.printException({ "ShowUnavailableTracks: 9.2.10 lambda hook failed" }, err)
+        }
+        return
+    }
+
     runCatching {
         val getter = ::showUnavailableTracksProtoGetter.method
         XposedBridge.hookMethod(getter, object : XC_MethodHook() {

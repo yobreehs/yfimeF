@@ -28,14 +28,10 @@ object ModuleSettings {
 
     const val PREMIUM_UNLOCK = "premium_unlock"
     const val BLOCK_ADS = "block_ads"
+    const val HIDE_ANNOYING_WINDOWS = "hide_annoying_windows"
     const val SHOW_UNAVAILABLE_TRACKS = "show_unavailable_tracks"
     const val SANITIZE_SHARING_LINKS = "sanitize_sharing_links"
 
-    /**
-     * Experimental override for the ad-blocking region dialog patch. When off (default), the
-     * "listening abroad" dialog is hidden together with the ads. Turn it on to see the dialog
-     * again without disabling the whole ad blocker.
-     */
     const val FORCE_SHOW_REGION_DIALOG = "force_show_region_dialog"
 
     /** Experimental features, hidden until the version footer is tapped eight times. */
@@ -70,6 +66,7 @@ object ModuleSettings {
     val booleanDefaults: Map<String, Boolean> = linkedMapOf(
         PREMIUM_UNLOCK to true,
         BLOCK_ADS to true,
+        HIDE_ANNOYING_WINDOWS to true,
         SHOW_UNAVAILABLE_TRACKS to true,
         SANITIZE_SHARING_LINKS to true,
         FORCE_SHOW_REGION_DIALOG to false,

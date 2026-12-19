@@ -32,33 +32,60 @@ fun SpotifyHook.UnlockPremium() {
         "Femify active: premium unlock=$premiumUnlock, ad block=$blockAds"
     }
 
-    // Override the attributes map entries in the getter method.
-    guarded("productStateProtoFingerprint") {
-        ::productStateProtoFingerprint.hookMethod {
-            val field = ::attributesMapField.field
-            before { param ->
-                val attributes = field.get(param.thisObject) as Map<String, *>
-                if (premiumUnlock) {
-                    UnlockPremiumPatch.overrideAttributes(attributes)
-                } else {
-                    // Premium spoof is off: keep the server values, but still dump them once so bug
-                    // reports show what the client actually believes about the account.
-                    UnlockPremiumPatch.logProductState(attributes)
+    // Override the attributes map entries in the product state getter/converter.
+    if (isAppVersionAtLeast("9.2.10.0")) {
+        guarded("productStateStringAttributesFingerprint") {
+            ::productStateStringAttributesFingerprint.hookMethod {
+                after { param ->
+                    val attributes = param.result as? MutableMap<String, String> ?: return@after
+                    if (premiumUnlock) {
+                        UnlockPremiumPatch.overrideStringAttributes(attributes)
+                    } else {
+                        // Premium spoof is off: keep the server values, but still dump them once so bug
+                        // reports show what the client actually believes about the account.
+                        UnlockPremiumPatch.logProductStateStringAttributes(attributes)
+                    }
+                }
+            }
+        }
+    } else {
+        guarded("productStateProtoFingerprint") {
+            ::productStateProtoFingerprint.hookMethod {
+                val field = ::attributesMapField.field
+                before { param ->
+                    val attributes = field.get(param.thisObject) as Map<String, *>
+                    if (premiumUnlock) {
+                        UnlockPremiumPatch.overrideAttributes(attributes)
+                    } else {
+                        UnlockPremiumPatch.logProductState(attributes)
+                    }
                 }
             }
         }
     }
 
     // Add the query parameter trackRows to show popular tracks in the artist page.
+    // 9.2.10 removed the old query builder altogether (the literals trackRows /
+    // checkDeviceCapability / device_type:tablet no longer exist in the dex).
     guarded("buildQueryParametersFingerprint") {
         if (!premiumUnlock) return@guarded
+        if (isAppVersionAtLeast("9.2.10.0")) {
+            Logger.printInfo {
+                "UnlockPremium: buildQueryParameters hook unavailable on Spotify 9.2.10+; skipping"
+            }
+            return@guarded
+        }
         ::buildQueryParametersFingerprint.hookMethod {
             after { param ->
                 val result = param.result
                 val FIELD = "checkDeviceCapability"
                 if (result.toString().contains("${FIELD}=")) {
+                    val originalArgs = param.args.copyOf()
+                    if (originalArgs.size > 1) {
+                        originalArgs[1] = true
+                    }
                     param.result = XposedBridge.invokeOriginalMethod(
-                        param.method, param.thisObject, arrayOf(param.args[0], true)
+                        param.method, param.thisObject, originalArgs
                     )
                 }
             }
@@ -134,38 +161,111 @@ fun SpotifyHook.UnlockPremium() {
             })
     }
 
-    // Remove ads sections from home.
-    guarded("homeStructureGetSectionsFingerprint") {
-        if (!blockAds) return@guarded
-        ::homeStructureGetSectionsFingerprint.hookMethod {
-            after { param ->
-                val sections = param.result
-                sections.makeSectionsMutable()
-                UnlockPremiumPatch.removeHomeSections(param.result as MutableList<*>)
+    if (isAppVersionAtLeast("9.2.10.0")) {
+        // 9.2.10 R8-inlined the structure getters and renamed `sections_` to `a`; hook the
+        // model mappers that consume the structures instead.
+        guarded("homeSectionMapperFingerprint") {
+            if (!blockAds) return@guarded
+            ::homeSectionMapperFingerprint.hookMethod {
+                after { param ->
+                    val section = param.args.getOrNull(0) ?: return@after
+                    runCatching { UnlockPremiumPatch.isHomeAdSection(section) }
+                        .onSuccess { isAd ->
+                            if (isAd) {
+                                val typeId = runCatching {
+                                    UnlockPremiumPatch.getSectionTypeId(section)
+                                }.getOrDefault(-1)
+                                Logger.printInfo {
+                                    "Removing ads section from home mapper (sectionType=$typeId)"
+                                }
+                                param.result = null
+                            }
+                        }
+                        .onFailure { err ->
+                            Logger.printException(
+                                { "Home ad mapper section inspection failed" }, err
+                            )
+                        }
+                }
             }
         }
-    }
-    // Remove ads sections from browser.
-    guarded("browseStructureGetSectionsFingerprint") {
-        if (!blockAds) return@guarded
-        ::browseStructureGetSectionsFingerprint.hookMethod {
-            after { param ->
-                val sections = param.result
-                sections.makeSectionsMutable()
-                UnlockPremiumPatch.removeBrowseSections(param.result as MutableList<*>)
+        guarded("browseSectionMapperFingerprint") {
+            if (!blockAds) return@guarded
+            ::browseSectionMapperFingerprint.hookMethod {
+                before { param ->
+                    val resolvedBrowse = param.args.getOrNull(0) ?: return@before
+                    val structure = readObjectFieldOrNull(resolvedBrowse, "b") ?: return@before
+                    val sections = readObjectFieldOrNull(structure, "a") as? MutableList<*>
+                        ?: return@before
+                    runCatching {
+                        sections.makeSectionsMutable()
+                        UnlockPremiumPatch.removeBrowseSections(sections)
+                    }.onFailure { err ->
+                        Logger.printException({ "Browse ad mapper hook failed" }, err)
+                    }
+                }
             }
         }
-    }
+        guarded("npvScrollSectionMapperFingerprint") {
+            if (!blockAds) return@guarded
+            ::npvScrollSectionMapperFingerprint.hookMethod {
+                before { param ->
+                    val payload = param.args.getOrNull(0) ?: return@before
+                    val response = if (payload.javaClass.name.endsWith("NpvScrollResponse")) {
+                        payload
+                    } else {
+                        readObjectFieldOrNull(payload, "b")
+                    }
+                    if (response == null || !response.javaClass.name.endsWith("NpvScrollResponse")) {
+                        return@before
+                    }
+                    val structure = readObjectFieldOrNull(response, "b") ?: return@before
+                    if (!structure.javaClass.name.endsWith("NpvScrollStructure")) return@before
+                    val sections = readObjectFieldOrNull(structure, "a") as? MutableList<*>
+                        ?: return@before
+                    runCatching {
+                        sections.makeSectionsMutable()
+                        UnlockPremiumPatch.removeNpvBrandAdSections(sections)
+                    }.onFailure { err ->
+                        Logger.printException({ "Npv scroll ad mapper hook failed" }, err)
+                    }
+                }
+            }
+        }
+    } else {
+        // Remove ads sections from home.
+        guarded("homeStructureGetSectionsFingerprint") {
+            if (!blockAds) return@guarded
+            ::homeStructureGetSectionsFingerprint.hookMethod {
+                after { param ->
+                    val sections = param.result
+                    sections.makeSectionsMutable()
+                    UnlockPremiumPatch.removeHomeSections(param.result as MutableList<*>)
+                }
+            }
+        }
+        // Remove ads sections from browser.
+        guarded("browseStructureGetSectionsFingerprint") {
+            if (!blockAds) return@guarded
+            ::browseStructureGetSectionsFingerprint.hookMethod {
+                after { param ->
+                    val sections = param.result
+                    sections.makeSectionsMutable()
+                    UnlockPremiumPatch.removeBrowseSections(param.result as MutableList<*>)
+                }
+            }
+        }
 
-    // Remove the embedded brand-ad card from the Now Playing View scroll feed (the banner shown
-    // below the lyrics card).
-    guarded("npvScrollStructureGetSectionsFingerprint") {
-        if (!blockAds) return@guarded
-        ::npvScrollStructureGetSectionsFingerprint.hookMethod {
-            after { param ->
-                val sections = param.result
-                sections.makeSectionsMutable()
-                UnlockPremiumPatch.removeNpvBrandAdSections(param.result as MutableList<*>)
+        // Remove the embedded brand-ad card from the Now Playing View scroll feed (the banner shown
+        // below the lyrics card).
+        guarded("npvScrollStructureGetSectionsFingerprint") {
+            if (!blockAds) return@guarded
+            ::npvScrollStructureGetSectionsFingerprint.hookMethod {
+                after { param ->
+                    val sections = param.result
+                    sections.makeSectionsMutable()
+                    UnlockPremiumPatch.removeNpvBrandAdSections(param.result as MutableList<*>)
+                }
             }
         }
     }
@@ -256,9 +356,7 @@ fun SpotifyHook.PlaybackDiagnostics() {
  * The setting is read once at process start, like every other Femify switch.
  */
 fun SpotifyHook.AutoHideRegionDialog() {
-    // This is part of the ad-blocking patch: when Block ads is on, the region dialog is hidden
-    // unless the experimental "force show" switch overrides it.
-    if (!ModuleSettings.isEnabled(ModuleSettings.BLOCK_ADS)) return
+    if (!ModuleSettings.isEnabled(ModuleSettings.HIDE_ANNOYING_WINDOWS)) return
     if (ModuleSettings.isEnabled(ModuleSettings.FORCE_SHOW_REGION_DIALOG)) {
         Logger.printInfo { "Region dialog: forced visible by experimental setting" }
         return
@@ -270,7 +368,9 @@ fun SpotifyHook.AutoHideRegionDialog() {
                 classLoader.loadClass("com.spotify.music.R\$string"),
                 "legacy_error_dialog_login_abroad_restriction",
             )
-        }.getOrElse { 0x7f1315ec }
+        }.getOrElse {
+            if (isAppVersionAtLeast("9.2.10.0")) 0x7f121685 else 0x7f1315ec
+        }
         val abroadTitle = appContext.getString(titleId)
 
         ::loginAbroadDialogShowFingerprint.hookMethod {
@@ -347,9 +447,10 @@ private inline fun guarded(name: String, block: () -> Unit) {
 
 /**
  * Protobuf repeated-field lists guard their mutability with a boolean flag on their base class
- * (`p.i9` in 9.2.0, field `a`). The flag can be primitive or boxed and, importantly, it lives on a
- * superclass: checking only `javaClass.declaredFields` misses it and every `remove()` throws
- * `UnsupportedOperationException`, which is exactly why ad sections stopped disappearing in 9.2.0.
+ * (`p.i9` in 9.2.0, `p.h8` in 9.2.10, both field `a`). The flag can be primitive or boxed and,
+ * importantly, it lives on a superclass: checking only `javaClass.declaredFields` misses it and
+ * every `remove()` throws `UnsupportedOperationException`, which is exactly why ad sections
+ * stopped disappearing in 9.2.0.
  *
  * Walk the whole hierarchy and prefer the conventional `a` field. Setting every boolean we find
  * would be dangerous (some list implementations have unrelated flags), so only one is written.
@@ -367,6 +468,9 @@ private fun Any.makeSectionsMutable() {
     field.isAccessible = true
     field.set(this, true)
 }
+
+private fun readObjectFieldOrNull(target: Any?, name: String): Any? =
+    target?.let { runCatching { XposedHelpers.getObjectField(it, name) }.getOrNull() }
 
 private fun isPremiumUpsellItem(item: Any, itemInterface: Class<*>, resIdField: Field): Boolean {
     if (!itemInterface.isInstance(item)) return false

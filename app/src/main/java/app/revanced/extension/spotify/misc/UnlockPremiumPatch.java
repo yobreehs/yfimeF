@@ -129,6 +129,70 @@ public final class UnlockPremiumPatch {
         }
     }
 
+    /**
+     * 9.2.10 product state map is already converted to String values by `p.ary0.g()`.
+     */
+    private static void dumpStringAttributes(Map<String, String> attributes) {
+        if (attributesDumped) return;
+        attributesDumped = true;
+
+        StringBuilder dump = new StringBuilder();
+        for (Map.Entry<String, String> entry : attributes.entrySet()) {
+            String valueText = entry.getValue();
+            if (valueText == null) {
+                valueText = "null";
+            }
+            if (valueText.length() > 80) {
+                valueText = valueText.substring(0, 80) + "…";
+            }
+            dump.append(entry.getKey()).append('=').append(valueText).append("; ");
+        }
+
+        String dumpText = dump.toString();
+        Logger.printInfo(() -> "Product state attributes (" + attributes.size() + "): " + dumpText);
+    }
+
+    public static void logProductStateStringAttributes(Map<String, String> attributes) {
+        try {
+            dumpStringAttributes(attributes);
+        } catch (Exception ex) {
+            Logger.printException(() -> "logProductStateStringAttributes failure", ex);
+        }
+    }
+
+    private static String overrideValueAsString(Object overrideValue) {
+        if (overrideValue instanceof Boolean) {
+            return ((Boolean) overrideValue).booleanValue() ? "1" : "0";
+        }
+        return String.valueOf(overrideValue);
+    }
+
+    public static void overrideStringAttributes(Map<String, String> attributes) {
+        try {
+            dumpStringAttributes(attributes);
+            for (OverrideAttribute override : PREMIUM_OVERRIDES) {
+                if (!attributes.containsKey(override.key)) {
+                    if (override.isExpected) {
+                        Logger.printException(() -> "Attribute " + override.key + " expected but not found");
+                    }
+                    continue;
+                }
+
+                String originalValue = attributes.get(override.key);
+                String overrideValue = overrideValueAsString(override.overrideValue);
+                if (overrideValue.equals(originalValue)) {
+                    continue;
+                }
+
+                Logger.printInfo(() -> "Overriding account attribute " + override.key +
+                        " from " + originalValue + " to " + overrideValue);
+                attributes.put(override.key, overrideValue);
+            }
+        } catch (Exception ex) {
+            Logger.printException(() -> "overrideStringAttributes failure", ex);
+        }
+    }
+
     public static void overrideAttributes(Map<String, ?> attributes) {
         try {
             dumpAttributes(attributes);
@@ -200,15 +264,38 @@ public final class UnlockPremiumPatch {
 
     /**
      * Resolve a protobuf FIELD_NUMBER constant from the real section class at runtime.
-     * Hardcoded numbers are not stable across app versions.
+     * 9.2.10 strips these static constants during R8, so keep the last known numbers as fallback.
      */
-    private static int getFieldNumber(Class<?> sectionClass, String fieldName) {
+    private static int getFieldNumber(Class<?> sectionClass, String fieldName, int fallback) {
         try {
             return XposedHelpers.getStaticIntField(sectionClass, fieldName);
-        } catch (Throwable t) {
-            Logger.printException(() -> "Field number " + fieldName + " not found", t);
-            return -1;
+        } catch (Throwable ignored) {
+            return fallback;
         }
+    }
+
+    /**
+     * The protobuf oneof case field moved across versions:
+     * old 9.1/9.2.0 generated `featureTypeCase_` (Home) / `sectionTypeCase_` (Browse/NPV),
+     * while 9.2.10 R8 renames the int field to `b`.
+     */
+    public static int getSectionTypeId(Object section) {
+        for (String fieldName : new String[]{"featureTypeCase_", "sectionTypeCase_", "b"}) {
+            try {
+                return XposedHelpers.getIntField(section, fieldName);
+            } catch (Throwable ignored) {
+            }
+        }
+        throw new IllegalStateException("No section type field found on " + section.getClass().getName());
+    }
+
+    public static boolean isHomeAdSection(Object section) {
+        Class<?> sectionClass = section.getClass();
+        int id = getSectionTypeId(section);
+        return id == getFieldNumber(sectionClass, "PROMOTION_V1_FIELD_NUMBER", 12)
+                || id == getFieldNumber(sectionClass, "PROMOTION_V3_FIELD_NUMBER", 13)
+                || id == getFieldNumber(sectionClass, "VIDEO_BRAND_AD_FIELD_NUMBER", 20)
+                || id == getFieldNumber(sectionClass, "IMAGE_BRAND_AD_FIELD_NUMBER", 21);
     }
 
     /**
@@ -219,14 +306,14 @@ public final class UnlockPremiumPatch {
         if (sections.isEmpty()) return;
         Class<?> sectionClass = sections.get(0).getClass();
         List<Integer> idsToRemove = List.of(
-                getFieldNumber(sectionClass, "PROMOTION_V1_FIELD_NUMBER"),
-                getFieldNumber(sectionClass, "PROMOTION_V3_FIELD_NUMBER"),
-                getFieldNumber(sectionClass, "VIDEO_BRAND_AD_FIELD_NUMBER"),
-                getFieldNumber(sectionClass, "IMAGE_BRAND_AD_FIELD_NUMBER")
+                getFieldNumber(sectionClass, "PROMOTION_V1_FIELD_NUMBER", 12),
+                getFieldNumber(sectionClass, "PROMOTION_V3_FIELD_NUMBER", 13),
+                getFieldNumber(sectionClass, "VIDEO_BRAND_AD_FIELD_NUMBER", 20),
+                getFieldNumber(sectionClass, "IMAGE_BRAND_AD_FIELD_NUMBER", 21)
         );
         removeSections(
                 sections,
-                section -> XposedHelpers.getIntField(section, "featureTypeCase_"),
+                UnlockPremiumPatch::getSectionTypeId,
                 idsToRemove
         );
     }
@@ -239,11 +326,11 @@ public final class UnlockPremiumPatch {
         if (sections.isEmpty()) return;
         Class<?> sectionClass = sections.get(0).getClass();
         List<Integer> idsToRemove = List.of(
-                getFieldNumber(sectionClass, "BRAND_ADS_FIELD_NUMBER")
+                getFieldNumber(sectionClass, "BRAND_ADS_FIELD_NUMBER", 6)
         );
         removeSections(
                 sections,
-                section -> XposedHelpers.getIntField(section, "sectionTypeCase_"),
+                UnlockPremiumPatch::getSectionTypeId,
                 idsToRemove
         );
     }
@@ -257,11 +344,11 @@ public final class UnlockPremiumPatch {
         if (sections.isEmpty()) return;
         Class<?> sectionClass = sections.get(0).getClass();
         List<Integer> idsToRemove = List.of(
-                getFieldNumber(sectionClass, "IMAGE_BRAND_AD_FIELD_NUMBER")
+                getFieldNumber(sectionClass, "IMAGE_BRAND_AD_FIELD_NUMBER", 30)
         );
         removeSections(
                 sections,
-                section -> XposedHelpers.getIntField(section, "sectionTypeCase_"),
+                UnlockPremiumPatch::getSectionTypeId,
                 idsToRemove
         );
     }

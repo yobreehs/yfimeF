@@ -19,5 +19,3 @@ local.properties
 *.jks
 *.keystore
 signing.properties
-
-project.md
