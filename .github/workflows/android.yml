@@ -30,10 +30,27 @@ jobs:
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
+    - name: Decode Release Signing Key
+      env:
+        RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      run: |
+        set -euo pipefail
+        if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ]; then
+          echo "::error::RELEASE_KEYSTORE_BASE64 secret is not configured"
+          exit 1
+        fi
+        printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+        chmod 600 "$RUNNER_TEMP/release.keystore"
+
     - name: Build Debug
       run: ./gradlew assembleUniversalDebug
 
     - name: Build Release
+      env:
+        RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+        RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
       run: ./gradlew assembleUniversalRelease
 
     - name: Upload a Debug Artifact
@@ -62,6 +79,6 @@ jobs:
         APK_NAME="Femify-${GIT_COMMIT_DATE}-${GIT_DESCRIBE}.apk"
         mv app-universal-release.apk "${APK_NAME}"
         gh release delete autobuild --yes || true
-        gh release create autobuild "${APK_NAME}" ${DRAFT_FLAG} --latest --title "Build ${GIT_COMMIT_DATE}" --notes "Commit ${GIT_DESCRIBE}. Package name: sul.j. Update the app manually if the CI signing key changed."
+        gh release create autobuild "${APK_NAME}" ${DRAFT_FLAG} --latest --title "Build ${GIT_COMMIT_DATE}" --notes "Commit ${GIT_DESCRIBE}. Package name: fem.ify. Update the app manually if the CI signing key changed."
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

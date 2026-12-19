@@ -15,7 +15,22 @@ val gitCommitDateProvider = providers.exec {
     workingDir = rootProject.rootDir
 }.standardOutput.asText!!
 
-private val fixedPackageName = "sul.j"
+private val fixedPackageName = "fem.ify"
+
+// CI decodes the release keystore into RUNNER_TEMP and passes these variables to Gradle.
+// Local builds without them fall back to the debug signing config.
+val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+val releaseSigningValues = listOf(
+    releaseKeystorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
+)
+val hasCompleteReleaseSigning = releaseSigningValues.all { it != null }
+require(!releaseSigningValues.any { it != null } || hasCompleteReleaseSigning) {
+    "Incomplete release signing environment: set RELEASE_KEYSTORE_PATH, " +
+            "RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS and RELEASE_KEY_PASSWORD together"
+}
 
 android {
     namespace = "io.github.chsbuffer.revancedxposed"
@@ -40,6 +55,16 @@ android {
         )
     }
     buildFeatures.buildConfig = true
+    signingConfigs {
+        if (hasCompleteReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -47,7 +72,8 @@ android {
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
         }
     }
     lint {
